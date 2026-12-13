@@ -257,12 +257,12 @@ config.keys = {
 ------------------------------------------------------------
 -- Default Shell / Launch Menu
 ------------------------------------------------------------
-config.default_prog = { "pwsh", "-NoLogo" }
-
+-- default_domain is WSL (below), so Windows programs must name the
+-- "local" domain or WezTerm tries to run them inside Ubuntu and fails.
 config.launch_menu = {
-    { label = "PowerShell Core", args = { "pwsh", "-NoLogo" } },
-    { label = "WSL", args = { "wsl.exe", "--cd", "~" } },
-    { label = "Command Prompt", args = { "cmd.exe" } },
+    { label = "PowerShell Core", args = { "pwsh.exe", "-NoLogo" }, domain = { DomainName = "local" } },
+    { label = "WSL", domain = { DomainName = "WSL:Ubuntu" } },
+    { label = "Command Prompt", args = { "cmd.exe" }, domain = { DomainName = "local" } },
 }
 
 ------------------------------------------------------------
@@ -281,6 +281,9 @@ if host_os == "windows" then
         },
     }
     config.default_domain = "WSL:Ubuntu"
+    -- Shell for the Windows ("local") domain, so a new tab or split from a
+    -- PowerShell pane opens PowerShell instead of cmd.exe.
+    config.default_prog = { "pwsh.exe", "-NoLogo" }
 elseif host_os == "linux" then
     config.default_prog = { "zsh" }
     config.front_end = "WebGpu"

@@ -43,8 +43,13 @@ function Find-WindotsRepository {
     )
 
     Write-Verbose "Resolving the symbolic link for the profile"
-    $profileSymbolicLink = Get-ChildItem $ProfilePath | Where-Object FullName -EQ $PROFILE.CurrentUserAllHosts
-    return Split-Path $profileSymbolicLink.Target
+    $profileSymbolicLink = Get-Item $PROFILE.CurrentUserAllHosts -ErrorAction SilentlyContinue
+    if ($profileSymbolicLink -and $profileSymbolicLink.Target) {
+        return Split-Path $profileSymbolicLink.Target
+    }
+
+    # No symlink: the profile is loaded by a small loader file, so this script's own folder is the repo.
+    return $ProfilePath
 }
 
 function Update-Profile {
@@ -288,34 +293,8 @@ $ENV:FZF_DEFAULT_OPTS = '--color=fg:-1,fg+:#ffffff,bg:-1,bg+:#3c4048 --color=hl:
 # Prompt & Shell Configuration 🐚
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-# Start background jobs for dotfiles and software update checks
-Start-ThreadJob -ScriptBlock {
-    Set-Location -Path $ENV:WindotsLocalRepo
-    $gitUpdates = git fetch && git status
-    if ($gitUpdates -match "behind") {
-        $ENV:DOTFILES_UPDATE_AVAILABLE = "󱤛 "
-    }
-    else {
-        $ENV:DOTFILES_UPDATE_AVAILABLE = ""
-    }
-} | Out-Null
-
-Start-ThreadJob -ScriptBlock {
-    <#
-        This is gross, I know. But there's a noticible lag that manifests in powershell when running the winget and choco commands
-        within the main pwsh process. Running this whole block as an isolated job fails to set the environment variable correctly.
-        The compromise is to run the main logic of this block within a threadjob and get the output of the winget and choco commands
-        via two isolated jobs. This sets the environment variable correctly and doesn't cause any lag (that I've noticed yet).
-    #>
-    $wingetUpdatesString = Start-Job -ScriptBlock { winget list --upgrade-available | Out-String } | Wait-Job | Receive-Job
-    $chocoUpdatesString = Start-Job -ScriptBlock { choco upgrade all --noop -y | Out-String } | Wait-Job | Receive-Job
-    if ($wingetUpdatesString -match "upgrades available" -or $chocoUpdatesString -notmatch "can upgrade 0/") {
-        $ENV:SOFTWARE_UPDATE_AVAILABLE = " "
-    }
-    else {
-        $ENV:SOFTWARE_UPDATE_AVAILABLE = ""
-    }
-} | Out-Null
+# Background update checks (git fetch, winget, choco) were removed: they slowed every new shell.
+# Run `us` to update software and `up` to pull dotfile changes when you want them.
 
 function Invoke-Starship-TransientFunction {
     &starship module character
@@ -339,7 +318,49 @@ Set-PSReadLineOption -Colors $colors
 Set-PSReadLineOption -PredictionSource HistoryAndPlugin
 Set-PSReadLineOption -PredictionViewStyle InlineView
 Set-PSReadLineKeyHandler -Function AcceptSuggestion -Key Alt+l
-Import-Module -Name CompletionPredictor
+Import-Module -Name CompletionPredictor -ErrorAction SilentlyContinue
+
+
+# Parity with the WSL zsh setup 🐧
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+# fzf shortcuts: Ctrl+T find file, Ctrl+R search history, Alt+C jump to folder (fd skips .git)
+$ENV:FZF_DEFAULT_COMMAND = 'fd --type f --hidden --follow --exclude .git'
+$ENV:FZF_CTRL_T_COMMAND = $ENV:FZF_DEFAULT_COMMAND
+$ENV:FZF_ALT_C_COMMAND = 'fd --type d --hidden --follow --exclude .git'
+if (Get-Module -ListAvailable -Name PSFzf) {
+    Import-Module PSFzf
+    Set-PsFzfOption -PSReadlineChordProvider 'Ctrl+t' -PSReadlineChordReverseHistory 'Ctrl+r'
+    Set-PSReadLineKeyHandler -Key Alt+c -ScriptBlock { Invoke-FuzzySetLocation }
+}
+
+# fzf helpers, same names as in WSL
+function fo { $f = fzf; if ($f) { nvim $f } }
+function fkill {
+    $p = Get-Process | ForEach-Object { "{0,7} {1}" -f $_.Id, $_.ProcessName } | fzf --header="Select process to kill"
+    if ($p) { Stop-Process -Id ([int]($p.Trim() -split '\s+')[0]) -Force }
+}
+function gco {
+    $b = git branch --all | fzf
+    if ($b) { git checkout ($b.Trim().TrimStart('*').Trim() -replace '^remotes/[^/]+/', '') }
+}
+function gshow { git log --oneline | fzf --preview "git show {1} --color=always" }
+function fssh {
+    $h = Select-String -Path "$HOME\.ssh\config" -Pattern '^\s*Host\s+(\S+)' -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.Matches[0].Groups[1].Value } | fzf
+    if ($h) { ssh $h }
+}
+
+# Before each prompt: tell WezTerm the current folder (so new tabs and splits open there),
+# then draw the dotted separator line. Starship calls this hook automatically.
+function Invoke-Starship-PreCommand {
+    $loc = $executionContext.SessionState.Path.CurrentLocation
+    if ($loc.Provider.Name -eq 'FileSystem') {
+        $path = $loc.ProviderPath -replace '\\', '/'
+        $host.UI.Write("`e]7;file://$($env:COMPUTERNAME)/$path`e\")
+    }
+    $host.UI.Write("`e[1;30m" + ('.' * $host.UI.RawUI.WindowSize.Width) + "`e[0m`n")
+}
 
 # Skip fastfetch for non-interactive shells
 if ([Environment]::GetCommandLineArgs().Contains("-NonInteractive")) {
